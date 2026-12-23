@@ -36,7 +36,7 @@ fetch brotli https://github.com/google/brotli ed738e842d2fbdf2d6459e39267a633c4a
 fetch lz4 https://github.com/lz4/lz4 ebb370ca83af193212df4dcbadcc5d87bc0de2f0 # v1.10.0
 fetch zstd https://github.com/facebook/zstd f8745da6ff1ad1e7bab384bd1f9d742439278e99 # v1.5.7
 fetch android-tools https://github.com/nmeum/android-tools 376103af28f505d73b3a7fceec21d3c3af549c43 # 37.0.1
-git -C "$work/protobuf" submodule update -q --init --depth 1 third_party/abseil-cpp
+git -C "$work/protobuf" submodule update -q --init --depth 1 third_party/abseil-cpp third_party/googletest
 # CMake drops the repeated "-Xarch_x86_64", which leaves Intel flags for the ARM build.
 sed -i '' 's/IN ITEMS "x86_64" "arm64"/IN ITEMS "arm64"/' \
   "$work/protobuf/third_party/abseil-cpp/absl/copts/AbseilConfigureCopts.cmake"
@@ -53,8 +53,10 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 cmake -S "$work/android-tools" -B "$work/build-adb" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" \
   -DANDROID_TOOLS_USE_BUNDLED_FMT=ON -DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON \
-  -DANDROID_TOOLS_ADB_ENABLE_MDNS=OFF
-cmake --build "$work/build-adb" --target adb --parallel "$jobs"
+  -DANDROID_TOOLS_ADB_ENABLE_MDNS=OFF \
+  -DCMAKE_CXX_FLAGS="-I$work/protobuf/third_party/googletest/googletest/include"
+# "-k 0" reports every problem in one run. Only googletest's headers are used.
+cmake --build "$work/build-adb" --target adb --parallel "$jobs" -- -k 0
 
 cp "$work/build-adb/vendor/adb" "$output/adb"
 strip -x "$output/adb"

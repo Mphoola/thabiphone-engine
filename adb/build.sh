@@ -28,7 +28,7 @@ install_static() {
     -DCMAKE_PREFIX_PATH="$prefix" -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"
   cmake --build "$work/build-$name" --parallel "$jobs"
-  cmake --install "$work/build-$name"
+  cmake --install "$work/build-$name" > /dev/null
 }
 
 fetch protobuf https://github.com/protocolbuffers/protobuf f5de0a0495faa63b4186fc767324f8b9a7bf4fc4 # v29.5
@@ -37,6 +37,9 @@ fetch lz4 https://github.com/lz4/lz4 ebb370ca83af193212df4dcbadcc5d87bc0de2f0 # 
 fetch zstd https://github.com/facebook/zstd f8745da6ff1ad1e7bab384bd1f9d742439278e99 # v1.5.7
 fetch android-tools https://github.com/nmeum/android-tools 376103af28f505d73b3a7fceec21d3c3af549c43 # 37.0.1
 git -C "$work/protobuf" submodule update -q --init --depth 1 third_party/abseil-cpp
+# CMake drops the repeated "-Xarch_x86_64", which leaves Intel flags for the ARM build.
+sed -i '' 's/IN ITEMS "x86_64" "arm64"/IN ITEMS "arm64"/' \
+  "$work/protobuf/third_party/abseil-cpp/absl/copts/AbseilConfigureCopts.cmake"
 git -C "$work/android-tools" submodule update -q --init --depth 1
 
 install_static protobuf -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_ABSL_PROVIDER=module \

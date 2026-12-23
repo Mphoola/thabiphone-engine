@@ -20,6 +20,13 @@ python3 scripts/sync.py --source ../engine-source --manifest-url "$(git remote g
 python3 scripts/build.py --source ../engine-source --target darwin-aarch64 --out ../engine-out --dist dist
 ```
 
+## adb
+
+`adb/build.sh` builds adb, the helper that installs and starts apps, from pinned
+public source (Apache-2.0) with the CMake files of
+[android-tools](https://github.com/nmeum/android-tools). GitHub builds it in the
+workflow "adb build".
+
 ## Origin and licence
 
 The recipe is based on

@@ -1,0 +1,31 @@
+name: adb build
+on:
+  push:
+    branches: [standalone-engine]
+    paths: ['adb/**', '.github/workflows/adb.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          git config --global user.name "ThabiPhone build"
+          git config --global user.email "build@users.noreply.github.com"
+          brew install --quiet cmake ninja pkgconf pcre2 googletest
+      - run: bash adb/build.sh "$RUNNER_TEMP/adb-work" package
+      - run: bash adb/check.sh package
+      - name: Write checksums
+        run: cd package && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: adb-darwin-aarch64
+          path: package
+          if-no-files-found: error
+          retention-days: 90

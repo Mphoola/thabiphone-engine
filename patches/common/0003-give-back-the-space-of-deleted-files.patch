@@ -1,0 +1,244 @@
+Subject: [PATCH] Give back the space of deleted files
+
+What Android deletes stayed in userdata-qemu.img.qcow2 for good, because the
+virtual disk could not take the guest's discard requests, and because holes in
+image files were only made on Linux.
+
+- virtio-blk: the discard command, after QEMU 4.0 (commit 37b06f8d46fe), behind
+  the property "discard", which is off by default. A failed discard is told to
+  the guest and never stops the machine.
+- file-posix: holes with F_PUNCHHOLE on macOS, as in QEMU 7.1.
+- Only the drive for user data has the property on.
+
+A cluster that a snapshot still uses keeps its place until the snapshot goes.
+
+--- a/android-qemu2-glue/main.cpp
++++ b/android-qemu2-glue/main.cpp
+@@ -742,8 +742,12 @@ private:
+                 driveParam +=
+                         StringFormat("index=%d,id=userdata,if=none,file=%s",
+                                      m_driveIndex++, bufferString.c_str());
+-                deviceParam = StringFormat("%s,drive=userdata",
+-                                           kTarget.storageDeviceType);
++                // Space of deleted files goes back to the computer. 64 KiB is
++                // the size of a qcow2 cluster: smaller ranges free nothing.
++                driveParam += ",discard=unmap";
++                deviceParam = StringFormat(
++                        "%s,drive=userdata,discard=on,discard_granularity=65536",
++                        kTarget.storageDeviceType);
+                 break;
+             case IMAGE_TYPE_SD_CARD:
+                 if (m_hw->hw_sdCard_path != NULL &&
+--- a/block/file-posix.c
++++ b/block/file-posix.c
+@@ -1481,6 +1481,20 @@ static ssize_t handle_aiocb_discard(RawPosixAIOData *aiocb)
+ #ifdef CONFIG_FALLOCATE_PUNCH_HOLE
+         ret = do_fallocate(s->fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                            aiocb->aio_offset, aiocb->aio_nbytes);
++#elif defined(__APPLE__) && defined(F_PUNCHHOLE)
++        {
++            fpunchhole_t hole = {
++                .fp_offset = aiocb->aio_offset,
++                .fp_length = aiocb->aio_nbytes,
++            };
++
++            /* ENODEV: the file system cannot do it. */
++            if (fcntl(aiocb->aio_fildes, F_PUNCHHOLE, &hole) == 0) {
++                ret = 0;
++            } else {
++                ret = errno == ENODEV ? -ENOTSUP : -errno;
++            }
++        }
+ #endif
+     }
+ 
+--- a/hw/block/virtio-blk.c
++++ b/hw/block/virtio-blk.c
+@@ -29,6 +29,12 @@
+ #include "hw/virtio/virtio-bus.h"
+ #include "hw/virtio/virtio-access.h"
+ 
++/*
++ * 128 MiB: the image is locked while a request runs, and ext4 does not ask
++ * for more at once.
++ */
++#define VIRTIO_BLK_MAX_DISCARD_SECTORS (128 * 1024 * 1024 / BDRV_SECTOR_SIZE)
++
+ static void virtio_blk_init_request(VirtIOBlock *s, VirtQueue *vq,
+                                     VirtIOBlockReq *req)
+ {
+@@ -479,6 +485,46 @@ static bool virtio_blk_sect_range_ok(VirtIOBlock *dev,
+     return true;
+ }
+ 
++static void virtio_blk_discard_complete(void *opaque, int ret)
++{
++    VirtIOBlockReq *req = opaque;
++    VirtIOBlock *s = req->dev;
++
++    aio_context_acquire(blk_get_aio_context(s->conf.conf.blk));
++    /*
++     * A discard is only a hint. If it fails, the guest hears it, but the
++     * machine does not stop as it may for a failed write.
++     */
++    virtio_blk_req_complete(req, ret ? VIRTIO_BLK_S_IOERR : VIRTIO_BLK_S_OK);
++    virtio_blk_free_request(req);
++    aio_context_release(blk_get_aio_context(s->conf.conf.blk));
++}
++
++/* Returns the status of a request that is finished already, or -1. */
++static int virtio_blk_handle_discard(VirtIOBlockReq *req,
++                                     struct virtio_blk_discard_write_zeroes *hdr)
++{
++    VirtIOBlock *s = req->dev;
++    VirtIODevice *vdev = VIRTIO_DEVICE(s);
++    uint64_t sector = virtio_ldq_p(vdev, &hdr->sector);
++    uint32_t num_sectors = virtio_ldl_p(vdev, &hdr->num_sectors);
++
++    /* No flag is defined for a discard. */
++    if (virtio_ldl_p(vdev, &hdr->flags)) {
++        return VIRTIO_BLK_S_UNSUPP;
++    }
++    /* The limit also makes sure that the number of bytes fits into an int. */
++    if (num_sectors > VIRTIO_BLK_MAX_DISCARD_SECTORS ||
++        !virtio_blk_sect_range_ok(s, sector,
++                                  (size_t)num_sectors << BDRV_SECTOR_BITS)) {
++        return VIRTIO_BLK_S_IOERR;
++    }
++    blk_aio_pdiscard(s->blk, sector << BDRV_SECTOR_BITS,
++                     num_sectors << BDRV_SECTOR_BITS,
++                     virtio_blk_discard_complete, req);
++    return -1;
++}
++
+ static int virtio_blk_handle_request(VirtIOBlockReq *req, MultiReqBuffer *mrb)
+ {
+     uint32_t type;
+@@ -585,6 +631,27 @@ static int virtio_blk_handle_request(VirtIOBlockReq *req, MultiReqBuffer *mrb)
+         virtio_blk_free_request(req);
+         break;
+     }
++    case VIRTIO_BLK_T_DISCARD & ~VIRTIO_BLK_T_OUT:
++    {
++        struct virtio_blk_discard_write_zeroes hdr;
++        int status = VIRTIO_BLK_S_UNSUPP;
++
++        /* One range for each request, as max_discard_seg says. */
++        if (s->conf.discard && (type & VIRTIO_BLK_T_OUT) &&
++            iov_size(iov, out_num) == sizeof(hdr)) {
++            iov_to_buf(iov, out_num, 0, &hdr, sizeof(hdr));
++            /* Writes that wait to be merged came first. */
++            if (mrb->num_reqs > 0) {
++                virtio_blk_submit_multireq(s->blk, mrb);
++            }
++            status = virtio_blk_handle_discard(req, &hdr);
++        }
++        if (status >= 0) {
++            virtio_blk_req_complete(req, status);
++            virtio_blk_free_request(req);
++        }
++        break;
++    }
+     default:
+         virtio_blk_req_complete(req, VIRTIO_BLK_S_UNSUPP);
+         virtio_blk_free_request(req);
+@@ -783,6 +850,19 @@ static void virtio_blk_update_config(VirtIODevice *vdev, uint8_t *config)
+     blkcfg.alignment_offset = 0;
+     blkcfg.wce = blk_enable_write_cache(s->blk);
+     virtio_stw_p(vdev, &blkcfg.num_queues, s->conf.num_queues);
++    if (s->conf.discard) {
++        uint32_t granularity = conf->discard_granularity;
++
++        /* The property is UINT32_MAX unless somebody has set it. */
++        if (granularity == UINT32_MAX || granularity < (uint32_t)blk_size) {
++            granularity = blk_size;
++        }
++        virtio_stl_p(vdev, &blkcfg.max_discard_sectors,
++                     VIRTIO_BLK_MAX_DISCARD_SECTORS);
++        virtio_stl_p(vdev, &blkcfg.max_discard_seg, 1);
++        virtio_stl_p(vdev, &blkcfg.discard_sector_alignment,
++                     granularity >> BDRV_SECTOR_BITS);
++    }
+     memcpy(config, &blkcfg, sizeof(struct virtio_blk_config));
+ }
+ 
+@@ -829,6 +909,9 @@ static uint64_t virtio_blk_get_features(VirtIODevice *vdev, uint64_t features,
+     if (s->conf.num_queues > 1) {
+         virtio_add_feature(&features, VIRTIO_BLK_F_MQ);
+     }
++    if (s->conf.discard) {
++        virtio_add_feature(&features, VIRTIO_BLK_F_DISCARD);
++    }
+ 
+     return features;
+ }
+@@ -1041,6 +1124,7 @@ static Property virtio_blk_properties[] = {
+ #endif
+     DEFINE_PROP_BIT("request-merging", VirtIOBlock, conf.request_merging, 0,
+                     true),
++    DEFINE_PROP_BIT("discard", VirtIOBlock, conf.discard, 0, false),
+     DEFINE_PROP_UINT16("num-queues", VirtIOBlock, conf.num_queues, 1),
+     DEFINE_PROP_UINT16("queue-size", VirtIOBlock, conf.queue_size, 128),
+     DEFINE_PROP_LINK("iothread", VirtIOBlock, conf.iothread, TYPE_IOTHREAD,
+--- a/include/hw/virtio/virtio-blk.h
++++ b/include/hw/virtio/virtio-blk.h
+@@ -38,6 +38,7 @@ struct VirtIOBlkConf
+     uint32_t scsi;
+     uint32_t config_wce;
+     uint32_t request_merging;
++    uint32_t discard;
+     uint16_t num_queues;
+     uint16_t queue_size;
+ };
+--- a/include/standard-headers/linux/virtio_blk.h
++++ b/include/standard-headers/linux/virtio_blk.h
+@@ -38,6 +38,7 @@
+ #define VIRTIO_BLK_F_BLK_SIZE	6	/* Block size of disk is available*/
+ #define VIRTIO_BLK_F_TOPOLOGY	10	/* Topology information is available */
+ #define VIRTIO_BLK_F_MQ		12	/* support more than one vq */
++#define VIRTIO_BLK_F_DISCARD	13	/* DISCARD is supported */
+ 
+ /* Legacy feature bits */
+ #ifndef VIRTIO_BLK_NO_LEGACY
+@@ -84,6 +85,14 @@ struct virtio_blk_config {
+ 
+ 	/* number of vqs, only available when VIRTIO_BLK_F_MQ is set */
+ 	uint16_t num_queues;
++
++	/* the next 3 entries are guarded by VIRTIO_BLK_F_DISCARD */
++	/* The maximum discard sectors (in 512-byte sectors) for one segment. */
++	uint32_t max_discard_sectors;
++	/* The maximum number of discard segments in a discard command. */
++	uint32_t max_discard_seg;
++	/* Discard commands must be aligned to this number of sectors. */
++	uint32_t discard_sector_alignment;
+ } QEMU_PACKED;
+ 
+ /*
+@@ -112,6 +121,9 @@ struct virtio_blk_config {
+ /* Get device ID command */
+ #define VIRTIO_BLK_T_GET_ID    8
+ 
++/* Discard command */
++#define VIRTIO_BLK_T_DISCARD	11
++
+ #ifndef VIRTIO_BLK_NO_LEGACY
+ /* Barrier before this op. */
+ #define VIRTIO_BLK_T_BARRIER	0x80000000
+@@ -131,6 +143,16 @@ struct virtio_blk_outhdr {
+ 	__virtio64 sector;
+ };
+ 
++/* What a discard command carries for each range. */
++struct virtio_blk_discard_write_zeroes {
++	/* discard/write zeroes start sector */
++	uint64_t sector;
++	/* number of discard/write zeroes sectors */
++	uint32_t num_sectors;
++	/* flags for this range */
++	uint32_t flags;
++};
++
+ #ifndef VIRTIO_BLK_NO_LEGACY
+ struct virtio_scsi_inhdr {
+ 	__virtio32 errors;

@@ -1,0 +1,46 @@
+name: Windows machine check
+# Can GitHub's free Windows machine run Android with Windows' own hypervisor?
+on:
+  push:
+    branches: [windows]
+    paths: ['.github/workflows/windows-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hypervisor:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 20
+    steps:
+      - name: Look for the hypervisor
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, Model, TotalPhysicalMemory
+          Get-CimInstance Win32_Processor | Format-List Name, VirtualizationFirmwareEnabled, VMMonitorModeExtensions, SecondLevelAddressTranslationExtensions
+          Get-WindowsOptionalFeature -Online | Where-Object FeatureName -match 'Hyper|VirtualMachinePlatform' | Format-Table FeatureName, State
+          Get-PSDrive -PSProvider FileSystem | Format-Table
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          public static class Whp {
+            [DllImport("WinHvPlatform.dll")] public static extern int WHvGetCapability(int code, out long buffer, int size, out int written);
+            [DllImport("WinHvPlatform.dll")] public static extern int WHvCreatePartition(out IntPtr partition);
+            [DllImport("WinHvPlatform.dll")] public static extern int WHvSetPartitionProperty(IntPtr partition, int code, ref long value, int size);
+            [DllImport("WinHvPlatform.dll")] public static extern int WHvSetupPartition(IntPtr partition);
+            [DllImport("WinHvPlatform.dll")] public static extern int WHvCreateVirtualProcessor(IntPtr partition, int index, int flags);
+          }
+          '@
+          try {
+            $value = [long]0; $written = 0
+            $result = [Whp]::WHvGetCapability(0, [ref]$value, 8, [ref]$written)
+            "HypervisorPresent: result=0x{0:X} value={1}" -f $result, $value
+            $partition = [IntPtr]::Zero
+            "Create partition: 0x{0:X}" -f [Whp]::WHvCreatePartition([ref]$partition)
+            $one = [long]1
+            "Set one processor: 0x{0:X}" -f [Whp]::WHvSetPartitionProperty($partition, 0x1fff, [ref]$one, 4)
+            "Set up partition: 0x{0:X}" -f [Whp]::WHvSetupPartition($partition)
+            "Create processor: 0x{0:X}" -f [Whp]::WHvCreateVirtualProcessor($partition, 0, 0)
+          } catch { "Not available: $_" }

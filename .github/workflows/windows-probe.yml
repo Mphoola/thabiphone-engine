@@ -1,5 +1,6 @@
-name: Windows machine check
-# Can GitHub's free Windows machine run Android with Windows' own hypervisor?
+name: Windows facts
+# Facts for ThabiPhone's list of Android images, straight from Google's index,
+# and the adb that MSYS2 builds for Windows.
 on:
   push:
     branches: [windows]
@@ -8,39 +9,49 @@ on:
 permissions:
   contents: read
 jobs:
-  hypervisor:
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.machine }}
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Read the index
+        run: |
+          for kind in android google_apis google_apis_playstore; do
+            curl -fsS "https://dl.google.com/android/repository/sys-img/$kind/sys-img2-3.xml" -o $kind.xml
+          done
+          python3 - <<'P'
+          import xml.etree.ElementTree as E
+          for k in ('android','google_apis','google_apis_playstore'):
+              for p in E.parse(k+'.xml').getroot().iter('remotePackage'):
+                  if 'android-34;' in p.get('path') and p.get('path').endswith('x86_64'):
+                      c=p.find('.//complete'); r=p.find('revision/major').text
+                      print('FACT',p.get('path'),'rev',r,c.find('url').text,c.find('size').text,c.find('checksum').text,p.find('uses-license').get('ref'))
+          P
+      - name: Look inside the Play Store image
+        run: |
+          url=$(python3 -c "
+          import xml.etree.ElementTree as E
+          for p in E.parse('google_apis_playstore.xml').getroot().iter('remotePackage'):
+              if p.get('path')=='system-images;android-34;google_apis_playstore;x86_64': print(p.find('.//complete/url').text)")
+          curl -fsS -o i.zip "https://dl.google.com/android/repository/sys-img/google_apis_playstore/$url"
+          sha1sum i.zip; unzip -l i.zip; unzip -p i.zip '*/source.properties'; unzip -p i.zip '*/build.prop' | grep -iE 'abi|bridge' || true
+          rm i.zip
+          url=$(python3 -c "
+          import xml.etree.ElementTree as E
+          for p in E.parse('android.xml').getroot().iter('remotePackage'):
+              if p.get('path')=='system-images;android-34;default;x86_64': print(p.find('.//complete/url').text)")
+          curl -fsS -o i.zip "https://dl.google.com/android/repository/sys-img/android/$url"
+          sha1sum i.zip; unzip -l i.zip; unzip -p i.zip '*/source.properties'
+  adb:
+    runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - name: Look for the hypervisor
-        shell: pwsh
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-android-tools
+      - shell: msys2 {0}
         run: |
-          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, Model, TotalPhysicalMemory
-          Get-CimInstance Win32_Processor | Format-List Name, VirtualizationFirmwareEnabled, VMMonitorModeExtensions, SecondLevelAddressTranslationExtensions
-          Get-WindowsOptionalFeature -Online | Where-Object FeatureName -match 'Hyper|VirtualMachinePlatform' | Format-Table FeatureName, State
-          Get-PSDrive -PSProvider FileSystem | Format-Table
-          Add-Type -TypeDefinition @'
-          using System; using System.Runtime.InteropServices;
-          public static class Whp {
-            [DllImport("WinHvPlatform.dll")] public static extern int WHvGetCapability(int code, out long buffer, int size, out int written);
-            [DllImport("WinHvPlatform.dll")] public static extern int WHvCreatePartition(out IntPtr partition);
-            [DllImport("WinHvPlatform.dll")] public static extern int WHvSetPartitionProperty(IntPtr partition, int code, ref long value, int size);
-            [DllImport("WinHvPlatform.dll")] public static extern int WHvSetupPartition(IntPtr partition);
-            [DllImport("WinHvPlatform.dll")] public static extern int WHvCreateVirtualProcessor(IntPtr partition, int index, int flags);
-          }
-          '@
-          try {
-            $value = [long]0; $written = 0
-            $result = [Whp]::WHvGetCapability(0, [ref]$value, 8, [ref]$written)
-            "HypervisorPresent: result=0x{0:X} value={1}" -f $result, $value
-            $partition = [IntPtr]::Zero
-            "Create partition: 0x{0:X}" -f [Whp]::WHvCreatePartition([ref]$partition)
-            $one = [long]1
-            "Set one processor: 0x{0:X}" -f [Whp]::WHvSetPartitionProperty($partition, 0x1fff, [ref]$one, 4)
-            "Set up partition: 0x{0:X}" -f [Whp]::WHvSetupPartition($partition)
-            "Create processor: 0x{0:X}" -f [Whp]::WHvCreateVirtualProcessor($partition, 0, 0)
-          } catch { "Not available: $_" }
+          pacman -Qi mingw-w64-ucrt-x86_64-android-tools
+          pacman -Ql mingw-w64-ucrt-x86_64-android-tools | grep -iE 'adb|licen'
+          adb version
+          ldd /ucrt64/bin/adb.exe | grep -i ucrt64

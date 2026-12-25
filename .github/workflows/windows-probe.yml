@@ -1,6 +1,6 @@
 name: Windows facts
-# Facts for ThabiPhone's list of Android images, straight from Google's index,
-# and the adb that MSYS2 builds for Windows.
+# Which setting of a virtual machine do GitHub's Windows machines refuse? The
+# engine sets the ones below, and Windows answers with c0350005.
 on:
   push:
     branches: [windows]
@@ -9,49 +9,53 @@ on:
 permissions:
   contents: read
 jobs:
-  images:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  settings:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
     steps:
-      - name: Read the index
+      - shell: pwsh
         run: |
-          for kind in android google_apis google_apis_playstore; do
-            curl -fsS "https://dl.google.com/android/repository/sys-img/$kind/sys-img2-3.xml" -o $kind.xml
-          done
-          python3 - <<'P'
-          import xml.etree.ElementTree as E
-          for k in ('android','google_apis','google_apis_playstore'):
-              for p in E.parse(k+'.xml').getroot().iter('remotePackage'):
-                  if 'android-34;' in p.get('path') and p.get('path').endswith('x86_64'):
-                      c=p.find('.//complete'); r=p.find('revision/major').text
-                      print('FACT',p.get('path'),'rev',r,c.find('url').text,c.find('size').text,c.find('checksum').text,p.find('uses-license').get('ref'))
-          P
-      - name: Look inside the Play Store image
+          (Get-CimInstance Win32_Processor).Name
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          public static class Whp {
+            [DllImport("WinHvPlatform.dll")] static extern int WHvGetCapability(int code, out long buffer, int size, out int written);
+            [DllImport("WinHvPlatform.dll")] static extern int WHvCreatePartition(out IntPtr p);
+            [DllImport("WinHvPlatform.dll")] static extern int WHvDeletePartition(IntPtr p);
+            [DllImport("WinHvPlatform.dll")] static extern int WHvSetPartitionProperty(IntPtr p, int code, byte[] value, int size);
+            [DllImport("WinHvPlatform.dll")] static extern int WHvSetupPartition(IntPtr p);
+            public static void Capability(string name, int code) { long v; int w; int r = WHvGetCapability(code, out v, 8, out w);
+              Console.WriteLine("CAP {0}: {1:x8} {2:x}", name, r, v); }
+            // Pairs of a property's code and its value.
+            public static void Try(string name, params object[] pairs) {
+              IntPtr p; WHvCreatePartition(out p); string line = "TRY " + name + ":";
+              for (int i = 0; i < pairs.Length; i += 2) { var b = (byte[])pairs[i + 1];
+                line += String.Format(" set {0:x}={1:x8}", pairs[i], WHvSetPartitionProperty(p, (int)pairs[i], b, b.Length)); }
+              Console.WriteLine(line + String.Format(" SETUP {0:x8}", WHvSetupPartition(p))); WHvDeletePartition(p); }
+            public static byte[] Int(uint v) { return BitConverter.GetBytes(v); }
+            public static byte[] Long(ulong v) { return BitConverter.GetBytes(v); }
+            public static void All() {
+              Capability("features", 1); Capability("extended exits", 2); Capability("exception exits", 3); Capability("vendor", 0x1000); Capability("processor features", 0x1001); Capability("xsave", 0x1003);
+              foreach (uint n in new uint[] {1, 2, 4}) Try("processors " + n, 0x1fff, Int(n));
+              for (int bit = 0; bit < 8; bit++) Try("2 processors, exit bit " + bit, 0x1fff, Int(2), 1, Long(1UL << bit));
+              foreach (uint mode in new uint[] {0, 1, 2}) Try("2 processors, interrupt controller " + mode, 0x1fff, Int(2), 0x1005, Int(mode));
+              Try("cpuid + msr", 0x1fff, Int(2), 1, Long(3));
+              Try("cpuid + msr + controller 1", 0x1fff, Int(2), 1, Long(3), 0x1005, Int(1));
+              Try("exception + debug bitmap", 0x1fff, Int(2), 1, Long(4), 2, Long(10));
+              Try("cpuid + msr + exception + bitmap", 0x1fff, Int(2), 1, Long(7), 2, Long(10));
+              Try("cpuid list", 0x1fff, Int(2), 1, Long(1), 0x1003, new byte[] {1,0,0,0, 0,0,0,0x40});
+              Try("cpuid list with 1 and 80000001", 0x1fff, Int(2), 1, Long(3), 0x1003, new byte[] {1,0,0,0, 1,0,0,0x80});
+            }
+          }
+          '@
+          [Whp]::All()
+      - name: Names of the settings in the engine
+        shell: bash
         run: |
-          url=$(python3 -c "
-          import xml.etree.ElementTree as E
-          for p in E.parse('google_apis_playstore.xml').getroot().iter('remotePackage'):
-              if p.get('path')=='system-images;android-34;google_apis_playstore;x86_64': print(p.find('.//complete/url').text)")
-          curl -fsS -o i.zip "https://dl.google.com/android/repository/sys-img/google_apis_playstore/$url"
-          sha1sum i.zip; unzip -l i.zip; unzip -p i.zip '*/source.properties'; unzip -p i.zip '*/build.prop' | grep -iE 'abi|bridge' || true
-          rm i.zip
-          url=$(python3 -c "
-          import xml.etree.ElementTree as E
-          for p in E.parse('android.xml').getroot().iter('remotePackage'):
-              if p.get('path')=='system-images;android-34;default;x86_64': print(p.find('.//complete/url').text)")
-          curl -fsS -o i.zip "https://dl.google.com/android/repository/sys-img/android/$url"
-          sha1sum i.zip; unzip -l i.zip; unzip -p i.zip '*/source.properties'
-  adb:
-    runs-on: windows-2022
-    timeout-minutes: 20
-    steps:
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          install: mingw-w64-ucrt-x86_64-android-tools
-      - shell: msys2 {0}
-        run: |
-          pacman -Qi mingw-w64-ucrt-x86_64-android-tools
-          pacman -Ql mingw-w64-ucrt-x86_64-android-tools | grep -iE 'adb|licen'
-          adb version
-          ldd /ucrt64/bin/adb.exe | grep -i ucrt64
+          curl -fsSL -o e.zip https://github.com/lineageos-avd/android-emulator/releases/download/source-35.3.8-preview.1/sdk-repo-windows-emulator-30.zip
+          "$SYSTEMROOT/System32/tar.exe" -xf e.zip
+          strings -n 6 emulator/qemu/windows-x86_64/qemu-system-x86_64-headless.exe | grep -iE 'whpx|WHv' | head -80

@@ -13,7 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [windows-2022, windows-2025]
+        machine: [windows-2022]
+        # The answer depends on the processor that a run gets.
+        try: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 15
     steps:
@@ -53,9 +55,3 @@ jobs:
           }
           '@
           [Whp]::All()
-      - name: Names of the settings in the engine
-        shell: bash
-        run: |
-          curl -fsSL -o e.zip https://github.com/lineageos-avd/android-emulator/releases/download/source-35.3.8-preview.1/sdk-repo-windows-emulator-30.zip
-          "$SYSTEMROOT/System32/tar.exe" -xf e.zip
-          strings -n 6 emulator/qemu/windows-x86_64/qemu-system-x86_64-headless.exe | grep -iE 'whpx|WHv' | head -80

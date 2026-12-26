@@ -1,0 +1,20 @@
+diff --git a/target/i386/whpx-all.c b/target/i386/whpx-all.c
+index dc6234b..2374218 100644
+--- a/target/i386/whpx-all.c
++++ b/target/i386/whpx-all.c
+@@ -1673,11 +1673,13 @@ static void whpx_disable_xsave(struct whpx_state *whpx)
+         RTL_OSVERSIONINFOW ovi = { 0 };
+         ovi.dwOSVersionInfoSize = sizeof(ovi);
+         int ntStatus = pRtlGetVersion(&ovi);
+-        // On Windows 11 (10.0.22000), CET will require xsave
++        // On Windows 11 (10.0.22000), CET will require xsave. Windows Server
++        // 2022 (10.0.20348) refuses a partition without it on AMD processors
++        // (WHvSetupPartition: c0350005).
+         if (ntStatus == 0) {
+             printf("WHPX on Windows %d.%d.%d detected.\n",
+                    ovi.dwMajorVersion, ovi.dwMinorVersion, ovi.dwBuildNumber);
+-            if(ovi.dwMajorVersion >= 10 && ovi.dwBuildNumber >= 22000)
++            if(ovi.dwMajorVersion >= 10 && ovi.dwBuildNumber >= 20348)
+                 return;
+         }
+     }

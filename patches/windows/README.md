@@ -16,3 +16,9 @@ Primary references:
 - [Microsoft component catalog](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-enterprise?view=visualstudio)
 - [Selecting an MSVC toolset with vcvars](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170)
 - [Visual Studio installer command-line parameters](https://learn.microsoft.com/en-us/visualstudio/install/use-command-line-parameters-to-install-visual-studio?view=visualstudio)
+
+`0003-keep-xsave-on-windows-server-2022.patch`: QEMU switches XSAVE off for
+Windows versions before 11. Windows Server 2022 refuses such a virtual machine
+on AMD processors (`WHvSetupPartition` answers `c0350005`, seen on EPYC 7763
+and 9V45; Intel accepts it), and accepts it with XSAVE left as it is. The patch
+treats build 20348 like Windows 11. Windows 10 is unchanged.

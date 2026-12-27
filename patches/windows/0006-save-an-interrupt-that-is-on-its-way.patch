@@ -1,0 +1,95 @@
+diff --git a/target/i386/whpx-all.c b/target/i386/whpx-all.c
+index 9d7962e..d8d25f2 100644
+--- a/target/i386/whpx-all.c
++++ b/target/i386/whpx-all.c
+@@ -296,6 +296,74 @@ static void whpx_set_tsc(CPUState *cpu)
+     }
+ }
+ 
++/*
++ * An interrupt that was handed to a vCPU, but that the guest has not taken yet,
++ * is known to the partition only: the APIC already counts it as being handled.
++ * It has to be part of a saved state. Otherwise the guest never ends it after
++ * loading, and the APIC holds back this and all lower interrupts of the vCPU,
++ * its timer among them. The state has the fields for this already, from KVM.
++ */
++static void whpx_get_pending_interruption(CPUState *cpu)
++{
++    struct CPUX86State *env = (CPUArchState *)(cpu->env_ptr);
++    WHV_REGISTER_NAME name = WHvRegisterPendingInterruption;
++    WHV_REGISTER_VALUE value;
++    HRESULT hr;
++
++    env->interrupt_injected = -1;
++    env->nmi_injected = 0;
++
++    memset(&value, 0, sizeof(value));
++    hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
++        whpx_global.partition, cpu->cpu_index, &name, 1, &value);
++    if (FAILED(hr)) {
++        error_report("WHPX: Failed to get the pending interruption, hr=%08lx",
++                     hr);
++        return;
++    }
++
++    if (!value.PendingInterruption.InterruptionPending) {
++        return;
++    }
++    if (value.PendingInterruption.InterruptionType == WHvX64PendingInterrupt) {
++        env->interrupt_injected = value.PendingInterruption.InterruptionVector;
++    } else if (value.PendingInterruption.InterruptionType ==
++               WHvX64PendingNmi) {
++        env->nmi_injected = 1;
++    }
++}
++
++/* Also takes back what the partition still held from before the loading. */
++static void whpx_set_pending_interruption(CPUState *cpu)
++{
++    struct whpx_vcpu *vcpu = get_whpx_vcpu(cpu);
++    struct CPUX86State *env = (CPUArchState *)(cpu->env_ptr);
++    WHV_REGISTER_NAME name = WHvRegisterPendingInterruption;
++    WHV_REGISTER_VALUE value;
++    HRESULT hr;
++
++    memset(&value, 0, sizeof(value));
++    if (env->nmi_injected) {
++        value.PendingInterruption.InterruptionPending = 1;
++        value.PendingInterruption.InterruptionType = WHvX64PendingNmi;
++        value.PendingInterruption.InterruptionVector = 2;
++    } else if (env->interrupt_injected >= 16) {
++        /* The APIC has no lower vectors, and 0 is an unused field. */
++        value.PendingInterruption.InterruptionPending = 1;
++        value.PendingInterruption.InterruptionType = WHvX64PendingInterrupt;
++        value.PendingInterruption.InterruptionVector = env->interrupt_injected;
++    }
++
++    hr = whp_dispatch.WHvSetVirtualProcessorRegisters(
++        whpx_global.partition, cpu->cpu_index, &name, 1, &value);
++    if (FAILED(hr)) {
++        error_report("WHPX: Failed to set the pending interruption, hr=%08lx",
++                     hr);
++        return;
++    }
++    vcpu->interruption_pending = value.PendingInterruption.InterruptionPending;
++}
++
+ static void whpx_set_registers(CPUState *cpu)
+ {
+     struct whpx_state *whpx = &whpx_global;
+@@ -1230,6 +1298,7 @@ static int whpx_vcpu_run(CPUState *cpu)
+ static void do_whpx_cpu_synchronize_state(CPUState *cpu, run_on_cpu_data arg)
+ {
+     whpx_get_registers(cpu);
++    whpx_get_pending_interruption(cpu);
+     cpu->vcpu_dirty = true;
+ }
+ 
+@@ -1246,6 +1315,7 @@ static void do_whpx_cpu_synchronize_post_init(CPUState *cpu,
+ {
+     whpx_set_registers(cpu);
+     whpx_set_tsc(cpu);
++    whpx_set_pending_interruption(cpu);
+     cpu->vcpu_dirty = false;
+ }
+ 

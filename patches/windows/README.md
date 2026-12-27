@@ -37,3 +37,14 @@ should be dependent on VM state"). The patch does the same.
 processor, since its issue 328275986. The other modes are unchanged. Android 14
 does not start on a graphics chip that has only OpenGL 3.1 (Intel HD Graphics
 2000): its SurfaceFlinger ends with signal 6 again and again.
+
+`0006-save-an-interrupt-that-is-on-its-way.patch`: an interrupt that the emulator
+has handed to a virtual processor, but that Android has not taken yet, was
+missing in a saved state. The APIC counts it as being handled, so after loading
+it held back this and all lower interrupts of that processor, its timer among
+them. Android's kernel then reports "rcu_preempt kthread timer wakeup didn't
+happen" and "Possible timer handling issue on cpu=0", adb can stay offline, and
+Android does not shut down. ThabiPhone saw it in 3 of 36 continued starts, with
+and without patch 0004. The patch keeps the interrupt in the fields that a state
+has for KVM. That it is the cause follows from reading the code, and is to be
+proven by the same 36 starts.

@@ -46,5 +46,5 @@ them. Android's kernel then reports "rcu_preempt kthread timer wakeup didn't
 happen" and "Possible timer handling issue on cpu=0", adb can stay offline, and
 Android does not shut down. ThabiPhone saw it in 3 of 36 continued starts, with
 and without patch 0004. The patch keeps the interrupt in the fields that a state
-has for KVM. That it is the cause follows from reading the code, and is to be
-proven by the same 36 starts.
+has for KVM. Proof, with busy timers on both processors: 118 of 194 continued
+starts froze without the patch, 0 of 700 with it (27 December 2026).

@@ -1,0 +1,16 @@
+diff --git a/android/android-ui/modules/aemu-gl-init/src/android/opengl/emugl_config.cpp b/android/android-ui/modules/aemu-gl-init/src/android/opengl/emugl_config.cpp
+index 859eeec..43ffb36 100644
+--- a/android/android-ui/modules/aemu-gl-init/src/android/opengl/emugl_config.cpp
++++ b/android/android-ui/modules/aemu-gl-init/src/android/opengl/emugl_config.cpp
+@@ -756,6 +756,11 @@ bool emuglConfig_init(EmuglConfig* config,
+                               !strcmp("angle9", gpu_mode) ||
+                               !strcmp("angle9_indirect", gpu_mode));
+ #ifdef _WIN32
++    // ThabiPhone: ANGLE draws with Direct3D 11 here, which old graphics chips
++    // support better than OpenGL.
++    if (!strcmp("angle_indirect", gpu_mode)) {
++        force_swiftshader = false;
++    }
+     // Also turn off swangle_indirect mode on Windows
+     force_swiftshader =
+             force_swiftshader || (!strcmp("swangle_indirect", gpu_mode));

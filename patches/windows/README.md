@@ -22,3 +22,18 @@ Windows versions before 11. Windows Server 2022 refuses such a virtual machine
 on AMD processors (`WHvSetupPartition` answers `c0350005`, seen on EPYC 7763
 and 9V45; Intel accepts it), and accepts it with XSAVE left as it is. The patch
 treats build 20348 like Windows 11. Windows 10 is unchanged.
+
+`0004-keep-the-processors-clock-steady.patch`: the emulator writes the time
+stamp counter (TSC) back with every other register while Android runs, so the
+virtual processors disagree about it. Linux then switches from the TSC to the
+HPET ("TSC synchronization: Measured 34351501433 cycles TSC warp between CPUs"),
+and each reading of the time leaves the virtual machine. One reading took about
+0.6 ms on a Core i5-2400. Upstream QEMU sets the TSC only after a reset and after
+loading a state, with the partition's time suspended ("WHPX: TSC get and set
+should be dependent on VM state"). The patch does the same.
+
+`0005-let-angle-draw-on-windows.patch`: `-gpu angle_indirect` draws with Direct3D
+11 through ANGLE. Google turns it into SwiftShader, which draws with the
+processor, since its issue 328275986. The other modes are unchanged. Android 14
+does not start on a graphics chip that has only OpenGL 3.1 (Intel HD Graphics
+2000): its SurfaceFlinger ends with signal 6 again and again.
